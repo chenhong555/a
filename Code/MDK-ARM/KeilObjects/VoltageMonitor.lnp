@@ -1,0 +1,25 @@
+--cpu Cortex-M3
+".\keilobjects\adc.o"
+".\keilobjects\board.o"
+".\keilobjects\main.o"
+".\keilobjects\oled.o"
+".\keilobjects\stm32f1xx_it.o"
+".\keilobjects\system_stm32f1xx.o"
+".\keilobjects\tim.o"
+".\keilobjects\usart.o"
+".\keilobjects\startup_stm32f10x_md.o"
+".\keilobjects\stm32f1xx_hal.o"
+".\keilobjects\stm32f1xx_hal_adc.o"
+".\keilobjects\stm32f1xx_hal_adc_ex.o"
+".\keilobjects\stm32f1xx_hal_cortex.o"
+".\keilobjects\stm32f1xx_hal_dma.o"
+".\keilobjects\stm32f1xx_hal_gpio.o"
+".\keilobjects\stm32f1xx_hal_rcc.o"
+".\keilobjects\stm32f1xx_hal_rcc_ex.o"
+".\keilobjects\stm32f1xx_hal_tim.o"
+".\keilobjects\stm32f1xx_hal_tim_ex.o"
+".\keilobjects\stm32f1xx_hal_uart.o"
+--library_type=microlib --strict --scatter ".\KeilObjects\VoltageMonitor.sct"
+--summary_stderr --info summarysizes --map --load_addr_map_info --xref --callgraph --symbols
+--info sizes --info totals --info unused --info veneers
+--list ".\Flash\VoltageMonitor.map" -o .\KeilObjects\VoltageMonitor.axf
