@@ -20,4 +20,4 @@
   ..\Drivers\HAL\Inc\stm32f1xx_hal_tim.h \
   ..\Drivers\HAL\Inc\stm32f1xx_hal_tim_ex.h \
   ..\Drivers\HAL\Inc\stm32f1xx_hal_uart.h ..\Core\Inc\adc.h \
-  ..\Core\Inc\oled.h ..\Core\Inc\usart.h ..\Core\Inc\tim.h
+  ..\Core\Inc\oled.h ..\Core\Inc\tim.h ..\Core\Inc\usart.h
