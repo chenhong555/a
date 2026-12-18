@@ -1,172 +1,162 @@
 ﻿#include "oled.h"
 #include "font.h"
 
-// 软件 I2C 引脚：PB8 = SCL，PB9 = SDA（开漏输出，写 1 表示释放总线）
-#define SCL_HIGH() HAL_GPIO_WritePin(OLED_SCL_GPIO_Port, OLED_SCL_Pin, GPIO_PIN_SET)
-#define SCL_LOW()  HAL_GPIO_WritePin(OLED_SCL_GPIO_Port, OLED_SCL_Pin, GPIO_PIN_RESET)
-#define SDA_HIGH() HAL_GPIO_WritePin(OLED_SDA_GPIO_Port, OLED_SDA_Pin, GPIO_PIN_SET)
-#define SDA_LOW()  HAL_GPIO_WritePin(OLED_SDA_GPIO_Port, OLED_SDA_Pin, GPIO_PIN_RESET)
+// 软件 I2C。PB8 为时钟，PB9 为数据。置 1 表示释放开漏线。
+#define SCL_H() (GPIOB->BSRR = SCL_Pin)
+#define SCL_L() (GPIOB->BRR = SCL_Pin)
+#define SDA_H() (GPIOB->BSRR = SDA_Pin)
+#define SDA_L() (GPIOB->BRR = SDA_Pin)
 
-// 一行显示内容的缓冲区：16 个字符 × 每个字符 16 字节 = 256 字节
-static uint8_t lineData[256];
+static uint8_t address = 0x78;
+static uint8_t screen[8][128];
+static uint8_t dirty[8];
 
-// 粗略延时约 1.3 微秒，让软件 I2C 速率在 300 kHz 左右（SSD1306 支持 400 kHz 以内）
-static void I2C_Delay(void)
+// 只用于 I2C 脉冲宽度。读取硬件计数器，和程序计时分开。
+static void I2C_Wait(void)
 {
-    for (volatile int i = 0; i < 16; i++)
-    {
-    }
+    uint32_t begin = DWT->CYCCNT;
+    while ((uint32_t)(DWT->CYCCNT - begin) < 144U) { }
 }
 
-// I2C 起始信号：SCL 为高时，SDA 由高变低
-static void I2C_Start(void)
-{
-    SDA_HIGH();
-    SCL_HIGH();
-    I2C_Delay();
-    SDA_LOW();
-    I2C_Delay();
-    SCL_LOW();
-}
-
-// I2C 停止信号：SCL 为高时，SDA 由低变高
-static void I2C_Stop(void)
-{
-    SDA_LOW();
-    I2C_Delay();
-    SCL_HIGH();
-    I2C_Delay();
-    SDA_HIGH();
-    I2C_Delay();
-}
-
-// 发送 1 个字节：高位在前；8 位发完后再给 1 个时钟作为应答位
-static void I2C_WriteByte(uint8_t byte)
+static int WriteByte(uint8_t data)
 {
     for (int i = 0; i < 8; i++)
     {
-        if (byte & 0x80)
-            SDA_HIGH();
-        else
-            SDA_LOW();
-        I2C_Delay();
-        SCL_HIGH();
-        I2C_Delay();
-        SCL_LOW();
-        byte <<= 1;
+        if (data & 0x80) SDA_H();
+        else SDA_L();
+        I2C_Wait();
+        SCL_H();
+        I2C_Wait();
+        SCL_L();
+        data <<= 1;
     }
-
-    // 第 9 个时钟：释放 SDA，从机若应答会把 SDA 拉低（这里不检查应答）
-    SDA_HIGH();
-    I2C_Delay();
-    SCL_HIGH();
-    I2C_Delay();
-    SCL_LOW();
-    I2C_Delay();
+    SDA_H();
+    I2C_Wait();
+    SCL_H();
+    I2C_Wait();
+    int ack = (GPIOB->IDR & SDA_Pin) == 0;
+    SCL_L();
+    return ack;
 }
 
-// 向 SSD1306 写一条命令：0x78 是从机地址（0x3C 左移一位）+ 写方向，0x00 表示后面是命令
-static void OLED_WriteCmd(uint8_t cmd)
+static int WriteBlock(uint8_t type, const uint8_t *data, unsigned count)
 {
-    I2C_Start();
-    I2C_WriteByte(0x78);
-    I2C_WriteByte(0x00);
-    I2C_WriteByte(cmd);
-    I2C_Stop();
+    SDA_H();
+    SCL_H();
+    I2C_Wait();
+    SDA_L();
+    I2C_Wait();
+    SCL_L();
+    int ok = WriteByte(address) && WriteByte(type);
+    for (unsigned i = 0; i < count && ok; i++) ok = WriteByte(data[i]);
+    SDA_L();
+    I2C_Wait();
+    SCL_H();
+    I2C_Wait();
+    SDA_H();
+    I2C_Wait();
+    return ok;
 }
 
-// 向 SSD1306 写一串显示数据：0x40 表示后面是数据
-static void OLED_WriteData(const uint8_t *data, unsigned length)
+static int SendPage(unsigned page)
 {
-    I2C_Start();
-    I2C_WriteByte(0x78);
-    I2C_WriteByte(0x40);
-    for (unsigned i = 0; i < length; i++)
+    uint8_t pos[] = {0xB0 + page, 0x00, 0x10};
+    return WriteBlock(0, pos, 3) && WriteBlock(0x40, screen[page], 128);
+}
+
+volatile unsigned oledReady;  // Watch 中 1 表示屏幕已应答
+static uint32_t retryTime;
+
+static void ConnectScreen(void)
+{
+    const uint8_t init[] = {
+        0xAE,0xD5,0x80,0xA8,0x3F,0xD3,0x00,0x40,0x8D,0x14,
+        0x20,0x02,0xA1,0xC8,0xDA,0x12,0x81,0x7F,0xD9,0xF1,
+        0xDB,0x40,0xA4,0xA6
+    };
+    uint8_t on = 0xAF;
+    address = 0x78;
+    if (!WriteBlock(0, init, sizeof init))
     {
-        I2C_WriteByte(data[i]);
+        address = 0x7A;
+        if (!WriteBlock(0, init, sizeof init)) return;
     }
-    I2C_Stop();
+    oledReady = WriteBlock(0, &on, 1);
+    memset(dirty, 1, sizeof dirty);
 }
 
-// 清屏：8 页全部写 0，只在开机初始化时调用一次
-static void OLED_Clear(void)
+void OLED_Init(void)
 {
-    static const uint8_t zeros[128] = {0};
-    for (unsigned page = 0; page < 8; page++)
+    CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
+    DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
+    HAL_Delay(100);  // 仅开机时等待屏幕电源稳定
+    ConnectScreen();
+    retryTime = HAL_GetTick();
+}
+
+static void SetColumn(unsigned page, unsigned x, uint8_t value)
+{
+    if (screen[page][x] != value)
     {
-        OLED_WriteCmd(0x21);            // 设置列地址范围
-        OLED_WriteCmd(0);               // 起始列 0
-        OLED_WriteCmd(127);             // 结束列 127
-        OLED_WriteCmd(0x22);            // 设置页地址范围
-        OLED_WriteCmd(page);            // 起始页
-        OLED_WriteCmd(page);            // 结束页
-        OLED_WriteData(zeros, 128);     // 这一页 128 列全部写 0
+        screen[page][x] = value;
+        dirty[page] = 1;
     }
 }
 
-// 在指定页显示一个 8×16 的字符串，每行固定显示 16 个字符。
-// page 取 0、2、4、6 时，分别对应屏幕第 1、2、3、4 行（y = 0、16、32、48）。
-// 字符串不足 16 个字符时，剩余位置用空格覆盖，所以也可以用来清空一行。
-void OLED_ShowString(unsigned page, const char *text)
+// 大字每格 8×16，小字每格 8×8。短字符串末尾用空格覆盖旧字。
+void OLED_Line(unsigned page, const char *text, unsigned big, unsigned reverse)
 {
-    const char *p = text;
-
-    // 把 16 个字符的点阵装进缓冲区。
-    // 水平寻址模式下，先连续发送上半页（128 字节），再连续发送下半页（128 字节）。
+    if (page + big >= 8) return;
     for (unsigned i = 0; i < 16; i++)
     {
-        char ch = *p;
-        if (ch != '\0')
-            p++;                        // 字符串还没结束，取下一个字符
-        else
-            ch = ' ';                   // 字符串结束，后面补空格
-        if (ch < ' ' || ch > '~')
-            ch = ' ';                   // 字库之外的字符也显示为空格
+        char ch = *text ? *text++ : ' ';
+        const uint8_t *glyph = NULL;
+        for (unsigned j = 0; j < sizeof font / sizeof font[0]; j++)
+            if (font[j].character == ch) { glyph = font[j].columns; break; }
 
         for (unsigned col = 0; col < 8; col++)
         {
-            lineData[i * 8 + col] = Font8x16[ch - ' '][col];            // 上半页
-            lineData[128 + i * 8 + col] = Font8x16[ch - ' '][col + 8];  // 下半页
+            uint8_t bits = 0;
+            if (glyph && col >= 1 && col <= 5) bits = glyph[col-1];
+            if (reverse) bits = ~bits;
+            unsigned x = 8*i + col;
+            if (big)
+            {
+                uint16_t tall = 0;
+                for (int b = 0; b < 8; b++)
+                    if (bits & (1U << b)) tall |= 3U << (2*b);
+                SetColumn(page, x, tall & 255);
+                SetColumn(page+1, x, tall >> 8);
+            }
+            else SetColumn(page, x, bits);
         }
     }
-
-    // 设置显示窗口：第 0~127 列，第 page~page+1 页，然后一次写入 256 字节
-    OLED_WriteCmd(0x21);                // 设置列地址范围
-    OLED_WriteCmd(0);                   // 起始列 0
-    OLED_WriteCmd(127);                 // 结束列 127
-    OLED_WriteCmd(0x22);                // 设置页地址范围
-    OLED_WriteCmd(page);                // 起始页
-    OLED_WriteCmd(page + 1);            // 结束页（一个 8×16 字符占两页）
-    OLED_WriteData(lineData, 256);
 }
 
-// OLED 初始化：发送 SSD1306 的上电配置命令，清屏后打开显示
-void OLED_Init(void)
+// 一次只写一页，不反复清屏，给按键扫描和串口留出时间。
+void OLED_Refresh(void)
 {
-    static const uint8_t initCmds[] = {
-        0xAE,        // 关闭显示
-        0xD5, 0x80,  // 设置时钟分频因子
-        0xA8, 0x3F,  // 设置复用率为 64 行
-        0xD3, 0x00,  // 显示偏移为 0
-        0x40,        // 起始行从第 0 行开始
-        0x8D, 0x14,  // 打开内部电荷泵
-        0x20, 0x00,  // 使用水平寻址模式
-        0xA1,        // 列方向：从左到右
-        0xC8,        // 行方向：从上到下
-        0xDA, 0x12,  // COM 引脚硬件配置
-        0x81, 0x7F,  // 设置对比度
-        0xD9, 0xF1,  // 设置预充电周期
-        0xDB, 0x40,  // 设置 VCOMH 电压
-        0xA4,        // 按显存内容显示
-        0xA6,        // 正常显示（不反色）
-    };
-
-    HAL_Delay(200);     // 等屏幕上电稳定
-
-    for (unsigned i = 0; i < sizeof initCmds; i++)
+    // 屏幕没有应答时继续处理按键和串口，每半秒再试一次。
+    if (!oledReady)
     {
-        OLED_WriteCmd(initCmds[i]);
+        if (HAL_GetTick() - retryTime >= 500)
+        {
+            retryTime = HAL_GetTick();
+            ConnectScreen();
+        }
+        return;
     }
-    OLED_Clear();               // 先把屏幕清空
-    OLED_WriteCmd(0xAF);        // 最后打开显示
+    for (int page = 0; page < 8; page++)
+    {
+        if (dirty[page])
+        {
+            if (SendPage(page)) dirty[page] = 0;
+            else
+            {
+                oledReady = 0;
+                retryTime = HAL_GetTick();
+            }
+            return;
+        }
+    }
 }

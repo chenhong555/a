@@ -20,4 +20,5 @@
   ..\Drivers\HAL\Inc\stm32f1xx_hal_adc_ex.h \
   ..\Drivers\HAL\Inc\stm32f1xx_hal_tim.h \
   ..\Drivers\HAL\Inc\stm32f1xx_hal_tim_ex.h \
-  ..\Drivers\HAL\Inc\stm32f1xx_hal_uart.h ..\Core\Inc\tim.h
+  ..\Drivers\HAL\Inc\stm32f1xx_hal_uart.h ..\Core\Inc\usart.h \
+  ..\Core\Inc\tim.h
